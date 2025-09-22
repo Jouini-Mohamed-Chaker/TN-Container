@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"syscall"
-	"strconv"
 	"path/filepath"
+	"strconv"
+	"syscall"
 )
 
 func main() {
@@ -26,6 +26,11 @@ func main() {
 	}
 }
 func run() {
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "Error no command specified\n")
+		os.Exit(1)
+	}
+
 	fmt.Printf("Running %v as PID %d\n", os.Args[2:], os.Getpid())
 
 	cmd := exec.Command("/proc/self/exe", append([]string{"child"}, os.Args[2:]...)...)
@@ -43,35 +48,56 @@ func run() {
 func child() {
 	fmt.Printf("Running %v as PID %d\n", os.Args[2:], os.Getpid())
 
-	cgroups()
+	setupCgroups()
 	must(syscall.Sethostname([]byte("TunisianContainer")))
 	must(syscall.Chroot("/home/medalydridi/archfs"))
 	must(syscall.Chdir("/"))
 	must(syscall.Mount("proc", "proc", "proc", 0, ""))
 
-	cmd := exec.Command(os.Args[2], os.Args[3:]...)
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "Error no command specified for child\n")
+		os.Exit(1)
+	}
+
+	var cmd *exec.Cmd
+	if len(os.Args) ==3 {
+		cmd = exec.Command(os.Args[2])
+	} else {
+		cmd = exec.Command(os.Args[2], os.Args[3:]...)
+	}
+
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	must(cmd.Run())
+	err := cmd.Run()
 
 	syscall.Unmount("/proc", 0)
 
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Command failed: %v\n", err)
+		os.Exit(1)
+	}
+
 }
 
-func cgroups() {
-	cgroups := "/sys/fs/cgroup/"
-	pids := filepath.Join(cgroups, "pids")
+func setupCgroups() {
+	cgroupBase := "/sys/fs/cgroup/"
+	pidsPath := filepath.Join(cgroupBase, "pids")
+	containerPath := filepath.Join(pidsPath, "medalydridi")
 
-	must(os.MkdirAll(filepath.Join(pids, "medalydridi"), 0755))
-	must(os.WriteFile(filepath.Join(pids, "medalydridi/pids.max"), []byte("20"), 0700))
-	must(os.WriteFile(filepath.Join(pids, "medalydridi/notify_on_release"), []byte("1"), 0700))
-	must(os.WriteFile(filepath.Join(pids, "medalydridi/cgroup.procs"), []byte(strconv.Itoa(os.Getpid())), 0700))
+	// Create cgroups directory
+	must(os.MkdirAll(containerPath, 0755))
+
+	// Configure cgroup limits
+	must(os.WriteFile(filepath.Join(containerPath, "pids.max"), []byte("20"), 0644))
+	must(os.WriteFile(filepath.Join(containerPath,"notify_on_release"), []byte("1"), 0644))
+	must(os.WriteFile(filepath.Join(containerPath,"cgroups.procs"), []byte(strconv.Itoa(os.Getpid())), 0644))
 }
 
 func must(err error) {
 	if err != nil {
-		panic(err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
 }
